@@ -370,9 +370,6 @@ details.card li b{font-family:var(--f-num);font-weight:500;color:var(--fg);margi
 .aq-ai-text{flex:1 1 320px;display:flex;flex-direction:column;gap:2px;min-width:0}
 .aq-ai-actions{display:flex;gap:8px}
 #aq-ai-hint:empty{display:none}
-.aq-keybox{flex-basis:100%;border-top:1px solid var(--line);padding-top:12px}
-.aq-keybox .field{max-width:720px}
-.aq-keybox a{color:var(--accent)}
 .aq-status{flex-basis:100%;font-size:13px;font-weight:600;border-radius:8px;padding:8px 12px;background:var(--surface-2);color:var(--fg)}
 .aq-status.ok{background:var(--ok-soft);color:var(--ok)}
 .aq-status.warn{background:var(--warn-soft);color:var(--warn)}
@@ -536,11 +533,6 @@ details.card li b{font-family:var(--f-num);font-weight:500;color:var(--fg);margi
           <div class="aq-ai-actions">
             <button class="btn primary" id="aq-run" disabled>목록 뽑기</button>
             <button class="btn" id="aq-stop" hidden>멈추기</button>
-          </div>
-          <div class="aq-keybox" id="aq-keybox" hidden>
-            <div class="field"><label for="aq-apikey">Claude API 키</label>
-              <div class="aq-siterow"><input class="inp" id="aq-apikey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant- 로 시작하는 키를 붙여 넣으세요"><button class="btn" id="aq-keysave">저장</button><button class="btn ghost danger" id="aq-keydel" hidden>지우기</button></div>
-              <span class="hint" id="aq-keymsg"></span></div>
           </div>
           <div class="aq-status" id="aq-status" hidden></div>
         </div>
@@ -1880,9 +1872,6 @@ function aiErrText(e) {
     case 'image_rejected': case 'images_unavailable': return '도면 이미지를 보내지 못했어요. 페이지 수를 줄이거나 PNG·JPG로 다시 올려 주세요.';
     case 'invalid_json': case 'empty_completion': return '결과를 표로 읽지 못했어요. 한 번 더 눌러 주세요.';
     case 'refused': return 'Claude가 이 자료를 처리하지 않았어요. 다른 자료로 시도해 주세요.';
-    case 'bad_key': return 'API 키가 맞지 않아요. 키를 다시 확인해서 저장해 주세요.';
-    case 'no_credit': return 'API 크레딧이 부족해요. 팀 플랜의 API 크레딧이 Console에 연결됐는지 확인해 주세요.';
-    case 'network': return 'Claude API에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.';
     default: return '목록을 뽑지 못했어요. 잠시 후 다시 눌러 주세요.';
   }
 }
@@ -2067,7 +2056,7 @@ async function onDwg(files) {
     } else AQ.dwg.push({ kind: 'img', name: f.name, file: f });
   }
   renderDrops();
-  if (AQ.dwg.length && !AQ.sample) setStatus(window.claude ? '도면을 읽으려면 claude.ai에 로그인한 상태로 열어 주세요.' : '도면을 읽으려면 아래에 Claude API 키를 먼저 저장해 주세요.', 'warn');
+  if (AQ.dwg.length && !AQ.sample) setStatus('도면을 읽으려면 Claude 앱에서 이 페이지를 열어야 해요. 공내역서 엑셀은 여기서도 읽을 수 있어요.', 'warn');
 }
 [['boq', (fs) => onBoq(fs[0])], ['dwg', onDwg]].forEach(([k, fn]) => {
   const drop = $('drop-' + k), input = $('file-' + k);
@@ -2117,67 +2106,8 @@ async function exportEcount() {
 ['aq-ecount', 'aq-ecount2'].forEach(id => $(id).addEventListener('click', exportEcount));
 
 /* ---------- AI availability ---------- */
-/* Inside Claude the page asks Claude through the viewer (the viewer's own plan).
-   Elsewhere (e.g. the GitHub site) it calls the Claude API with a key the user types in, kept only in this browser. */
-const API_MODEL = 'claude-sonnet-5-5';
-const KEY_STORE = 'pumpland-claude-api-key';
-const blobB64 = (b) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(b); });
-function makeApiSample(key) {
-  const call = async (input, opts = {}) => {
-    const content = [];
-    for (const b of (opts.images || [])) content.push({ type: 'image', source: { type: 'base64', media_type: b.type || 'image/jpeg', data: await blobB64(b) } });
-    content.push({ type: 'text', text: typeof input === 'string' ? input : input.map(m => m.content).join('\n\n') });
-    let res;
-    try {
-      res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST', signal: opts.signal,
-        headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-        body: JSON.stringify({ model: API_MODEL, max_tokens: 8000, messages: [{ role: 'user', content }] }),
-      });
-    } catch (e) { if (opts.signal && opts.signal.aborted) throw { code: 'cancelled' }; throw { code: 'network' }; }
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = (j.error && j.error.message) || '';
-      if (res.status === 401 || res.status === 403) throw { code: 'bad_key' };
-      if (/credit balance/i.test(msg)) throw { code: 'no_credit' };
-      if (res.status === 429 || res.status === 529) throw { code: 'rate_limited' };
-      if (res.status === 413 || /too long|too large/i.test(msg)) throw { code: 'prompt_too_large' };
-      throw { code: 'api_error' };
-    }
-    if (opts.onText) opts.onText({ text: '', delta: '' });
-    return { text: (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('') };
-  };
-  const api = (input, opts) => call(input, opts);
-  api.json = async (input, opts) => {
-    const { text } = await call(input, opts);
-    const m = text.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
-    if (!m) throw { code: 'invalid_json', text };
-    try { return JSON.parse(m[0]); } catch (e) { throw { code: 'invalid_json', text }; }
-  };
-  api.limits = async () => ({ images: { maxCount: 20 } });
-  return api;
-}
-const readKey = () => { try { return localStorage.getItem(KEY_STORE) || ''; } catch (e) { return ''; } };
-function applyKey(key, msg) {
-  AQ.sample = key ? makeApiSample(key) : null;
-  AQ.imgLimits = key ? { maxCount: 20 } : null;
-  $('aq-apikey').value = '';
-  $('aq-apikey').placeholder = key ? `저장된 키 ${key.slice(0, 10)}…${key.slice(-4)}` : 'sk-ant- 로 시작하는 키를 붙여 넣으세요';
-  $('aq-keydel').hidden = !key;
-  $('aq-keymsg').className = 'hint' + (msg && key ? ' ok' : '');
-  $('aq-keymsg').innerHTML = msg || (key ? '키가 저장돼 있어요. 목록 뽑기를 누르면 이 키로 Claude API를 써요.' : 'API 키를 넣으면 이 사이트에서도 AI로 목록을 뽑을 수 있어요. 키는 이 브라우저에만 저장되고, 쓴 만큼 API 크레딧에서 빠져요. <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">API 키 만들기</a>');
-  renderDrops();
-}
-$('aq-keysave').addEventListener('click', () => {
-  const k = $('aq-apikey').value.trim();
-  if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(k)) { $('aq-keymsg').className = 'hint err'; $('aq-keymsg').textContent = 'sk-ant- 로 시작하는 Claude API 키를 붙여 넣어 주세요.'; return; }
-  try { localStorage.setItem(KEY_STORE, k); } catch (e) { $('aq-keymsg').className = 'hint err'; $('aq-keymsg').textContent = '이 브라우저에서는 키를 저장할 수 없어요. 시크릿 창이라면 일반 창에서 열어 주세요.'; return; }
-  applyKey(k, '저장했어요. 이제 목록 뽑기를 쓸 수 있어요.');
-});
-$('aq-apikey').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('aq-keysave').click(); } });
-$('aq-keydel').addEventListener('click', () => { try { localStorage.removeItem(KEY_STORE); } catch (e) {} applyKey('', '키를 지웠어요.'); });
 (async () => {
-  if (!(window.claude && window.claude.use)) { $('aq-keybox').hidden = false; applyKey(readKey()); return; }
+  if (!(window.claude && window.claude.use)) { $('aq-ai-hint').textContent = 'AI 추출은 Claude 앱에서 이 페이지를 열면 쓸 수 있어요. 여기서는 공내역서 엑셀을 규칙으로 읽거나 직접 입력할 수 있어요.'; return; }
   try { AQ.sample = await window.claude.use('sample'); } catch (e) { AQ.sample = null; }
   if (!AQ.sample) { $('aq-ai-hint').textContent = '이 화면에서는 AI 추출을 쓸 수 없어요. claude.ai에 로그인한 상태로 열어 주세요.'; updateAQButtons(); return; }
   try { const lim = await AQ.sample.limits(); AQ.imgLimits = lim && lim.images ? lim.images : null; } catch (e) { AQ.imgLimits = null; }
